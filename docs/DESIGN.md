@@ -1,6 +1,7 @@
 # foray: client-side ephemeral script runner for Kubernetes
 
-Status: premise and v1 scope locked; image delivery and a few details open.
+Status: v1 implemented (CLI, core, client-go adapter, image sync). Not yet verified against a real
+cluster; see "As built" and "Open details".
 Last updated 2026-12-06. Module: github.com/Olian04/foray. Name: **foray**. Label/annotation prefix: `foray.olian.me/`.
 
 ## Problem
@@ -51,7 +52,8 @@ leftover temporary resources.
    loudly if that delete fails, but a crashed client cannot. Mitigation:
    a `foray gc` command that deletes foray Jobs still suspended after a short
    grace period (annotated with creation time), and `ls` flagging them.
-   Planned, not yet built.
+   Built: `foray gc` and the `stale` state in `foray ls`. GC refuses a grace
+   period under one minute so it cannot delete a launch still being assembled.
 4. **Names are generated, never chosen** (`run-<id>`). No collisions.
 5. **Stateless client.** The cluster is the source of truth; runs found by
    labels (managed-by, run id, launch id, deployer). `ls` works anywhere.
@@ -198,7 +200,7 @@ runtimes:                     # how to run a script; images are NOT part of scri
     command: [bash, "{script}"]
   deno:
     suffixes: []              # ambiguous .ts, so scripts must name it explicitly
-    image: docker.io/denoland/deno:2
+    image: docker.io/denoland/deno:2.5.0
     command: [deno, run, "{script}"]
 
 targets:
@@ -278,17 +280,21 @@ res := launch.Result()                      // per-run final statuses
   targets not listed in `Confirmed`. A front-end cannot forget the check.
 - Secret values are read only inside `Launch`.
 
-### Other operations
+### Other operations (as built)
 ```go
-c.List(ctx, core.Filter{Targets, LaunchID, Mine bool})   // queries all targets in parallel
-c.Watch(ctx, ref)       // reattach: rebuilds events from cluster state
-c.Logs(ctx, ref, core.LogOptions{Follow, Since})
-c.Cancel(ctx, ref)      // deletes the Job; owned resources cascade
-c.Init(ctx, target); c.Doctor(ctx, targets...)
-c.SyncImages(ctx, targets...)                            // emits events too
+c.List(ctx, core.Filter{Targets, LaunchID, RunID, Mine}) // ListResult{Runs, Errors []TargetError}
+c.Watch(ctx, ref) (<-chan Event, error)   // reattach: rebuilds events from cluster state
+c.Logs(ctx, ref, core.LogOptions{Follow, Since}) (io.ReadCloser, error)
+c.Cancel(ctx, ref) error                  // deletes the Job; owned resources cascade
+c.GC(ctx, core.GCOptions{Targets, Grace, DryRun})
+c.Init(ctx, target, core.InitOptions{CreateNamespace})   // InitReport
+c.Doctor(ctx, targets) ([]DoctorReport, error)
+c.Validate(ctx, plan) error               // server-side dry run; *ValidationError
+c.SyncImages(ctx, core.SyncRequest{Targets, Progress}) ([]SyncResult, error)
 ```
-`RunRef` = {Target, Namespace, RunID}. `List` reports unreachable targets as
-per-target errors instead of failing the whole call.
+`RunRef` = {Target, RunID}. Multi-target operations (`List`, `GC`, `Doctor`)
+report an unreachable target as a `TargetError` instead of failing the call.
+`Validate` is separate from `Plan` because Plan never touches a cluster.
 
 ### Event envelope
 ```go
@@ -332,11 +338,51 @@ Ctrl-C during a launch cancels its runs (calls `Cancel`), since leaving
 nothing behind is the product's promise. `--detach` leaves runs running; they
 are then bounded by their lease and can be reattached with `foray watch`.
 
+## As built (differences from the plan above, and contracts)
+- **Packages:** `duration`, `header`, `config`, `plan`, `core`, `kube` (contract),
+  `kube/k8s` (client-go), `kube/kubetest` (fake), `images`, `cmd/foray`.
+- **Small interfaces, composed.** `kube.Cluster` = `Launcher` + `Observer` +
+  `Inventory` + `Prober`. `core` declares the image interfaces it consumes
+  (`ImageSyncer`, `ImageChecker`) and `images` satisfies them without importing
+  core. Consumers take the narrowest interface they need.
+- **Errors:** `kube.ErrNotFound`, `ErrForbidden`, `ErrAlreadyExists` are
+  wrapped with `%w`, with the original API error still reachable via
+  `errors.As`. `core` has `ErrNoProvider`, `ErrRunNotFound`, `*NotConfirmedError`,
+  `*plan.Error`, `*ValidationError`. A Job that is already gone counts as
+  deleted wherever core deletes one.
+- **Observe polls** the Job and its pod (default 1s) instead of watching. It
+  needs no resourceVersion or reconnect logic and a second of latency does not
+  matter for runs that last minutes. It emits each pod state change once
+  (`ImagePullBackOff`, `Unschedulable`, `Running`), streams logs once the
+  container starts, waits for them to drain before the terminal observation,
+  tolerates 4 consecutive failed polls and ends the stream on the 5th.
+- **Logs** come from the Kubernetes log API, which merges stdout and stderr, so
+  log events carry stream `output`.
+- **Terminal phases** gained `cancelled`.
+- **Deployer** is an annotation, not a label (label values cannot hold
+  arbitrary names). Labels: `app.kubernetes.io/managed-by`, `foray.olian.me/run-id`,
+  `foray.olian.me/launch-id`.
+- **`foray doctor` image checks** test that the image resolves in its registry
+  *from this machine*. They cannot prove the cluster's nodes can pull it.
+- **`foray images sync`** copies the whole multi-platform index by default
+  (correct, but can be hundreds of MB); `--platform os/arch` copies one image.
+  It transfers nothing when the destination already matches.
+- **Go version:** `go-containerregistry` requires Go 1.25, so the module does.
+
+## Verification status
+- Unit and component tests run under the race detector; core and the adapter run
+  under goleak; `golangci-lint` (see `.golangci.yml`) is clean.
+- The client-go adapter is tested against client-go's **fake clientset**, and
+  image sync against an in-memory OCI registry. **No test has run against a real
+  API server.** The fake cannot exercise controllers, garbage collection by
+  ownerReference, real admission or the real log endpoint. First real-cluster
+  run (kind) is the next verification step.
+
 ## Open details
+- Run against a real cluster (kind) and add an opt-in integration test.
 - Notebook header location (first cell?) and execution mode.
-- Confirm config decisions: mirror rewrite rule, unraisable 7d ceiling, groups, protected-confirmation UX.
-- Confirm termination-message path writable under pod defaults; param env naming.
-- `foray gc` for stale suspended Jobs (see decision 3).
-- Real client-go cluster adapter (`kube.Cluster`); only the interface and an in-memory fake exist.
-- Run discovery (`List`), `Watch`/reattach and `Logs` on the cluster interface.
-- Confirm core decisions: safety enforced in core, events derived from cluster, Ctrl-C cancels, no fail-fast.
+- Confirm termination-message path writable under pod defaults on a real
+  cluster; param env naming (`FORAY_PARAM_<NAME>`).
+- Optional hard enforcement of the lifetime cap with a ValidatingAdmissionPolicy.
+- Result return beyond the termination message (files, notebook output).
+- Replace polling with watches if API load or latency ever matters.

@@ -5,14 +5,20 @@ locally, run it as a self-expiring Job on any cluster you already have access
 to, and get logs, an exit code, and a result back. Nothing is installed on the
 cluster, and nothing is left behind.
 
-**Status:** early scaffold. Planning, manifest generation, the launch engine and
-the CLI exist and are tested against an in-memory cluster. **There is no real
-cluster adapter yet**, so `foray run` can only `--dry-run` today. See
-[docs/DESIGN.md](docs/DESIGN.md) for the decisions and what is still open.
+**Status:** v1 is implemented and tested, but **has not yet been run against a real
+cluster**: the cluster adapter is verified only against client-go's fake clientset
+(see [docs/DESIGN.md](docs/DESIGN.md#verification-status)). Try it on a throwaway
+cluster first.
 
 ```
-foray plan check_pods.py --on prod --param namespace=kube-system
-foray run  check_pods.py --on dev,prod --dry-run
+foray init   dev --create-namespace         # check access, create the namespace
+foray run    check_pods.py --on dev,prod --param namespace=kube-system
+foray run    check_pods.py --on prod --dry-run --server   # let the cluster validate it
+foray ls --mine                             # what is running, from any machine
+foray logs   <run-id> --on dev -f
+foray gc                                    # remove runs that were never started
+foray doctor                                # per-target access, caps and images
+foray images sync --on prod                 # mirror runtime images for a target
 ```
 
 A script carries a small YAML header in its own comment syntax
@@ -48,14 +54,17 @@ How it works, in short:
 | `header` | parses the script header |
 | `config` | client config: runtimes, targets, groups, image mirrors, lifetime caps |
 | `plan` | builds a pure, serializable plan and the exact manifests |
-| `core` | `Plan`, `Launch`, event stream; no terminal I/O |
-| `kube` | the narrow cluster interface; `kubetest` is an in-memory fake |
+| `core` | `Plan`, `Launch`, run management, setup checks; one event stream; no terminal I/O |
+| `kube` | the narrow cluster contract (small role interfaces); `kube/kubetest` is an in-memory fake |
+| `kube/k8s` | the client-go implementation of that contract |
+| `images` | image copy and existence checks (go-containerregistry) |
 | `cmd/foray` | the CLI front-end; a TUI and GUI can follow, consuming core's events |
 
 ## Develop
 
 ```
 go test -race ./...
+golangci-lint run ./...
 go run ./cmd/foray plan examples/check_pods.py --on dev --config examples/config.yaml
 ```
 

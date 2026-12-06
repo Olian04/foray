@@ -16,7 +16,7 @@ runtimes:
     command: [bash, "{script}"]
   deno:
     suffixes: [] # .ts is ambiguous, so scripts name this runtime in their header
-    image: docker.io/denoland/deno:2
+    image: docker.io/denoland/deno:2.5.0
     command: [deno, run, "{script}"]
 
 targets:
