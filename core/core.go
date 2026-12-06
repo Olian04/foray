@@ -52,6 +52,7 @@ type Client struct {
 	checker  ImageChecker
 }
 
+// Option configures a Client.
 type Option func(*Client)
 
 // WithProvider sets how clusters are reached. Plan works without one; Launch

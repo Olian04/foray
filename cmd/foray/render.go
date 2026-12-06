@@ -7,7 +7,6 @@ import (
 	"text/tabwriter"
 
 	"github.com/Olian04/foray/core"
-	"github.com/Olian04/foray/plan"
 )
 
 // renderer prints events with a per-target prefix. Script output (logs) goes
@@ -17,14 +16,8 @@ type renderer struct {
 	width    int
 }
 
-func newRenderer(out, err io.Writer, p *plan.Plan) *renderer {
-	w := 0
-	for _, r := range p.Runs {
-		if len(r.Target) > w {
-			w = len(r.Target)
-		}
-	}
-	return &renderer{out: out, err: err, width: w}
+func newRenderer(out, err io.Writer, width int) *renderer {
+	return &renderer{out: out, err: err, width: width}
 }
 
 func (r *renderer) prefix(ev core.Event) string {

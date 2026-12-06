@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -17,152 +16,99 @@ import (
 
 	"sigs.k8s.io/yaml"
 
-	"github.com/Olian04/foray/config"
 	"github.com/Olian04/foray/core"
 	"github.com/Olian04/foray/plan"
 )
 
-type commonArgs struct {
-	script string
-	on     string
-	params paramFlag
-	config string
-	output string
-	dryRun bool
-	yes    bool
-}
-
-// parse handles flags before and after the script path.
-func (a *app) parse(name string, args []string, withRun bool) (*commonArgs, int) {
-	ca := &commonArgs{params: paramFlag{}}
-	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	fs.SetOutput(a.stderr)
-	fs.StringVar(&ca.on, "on", "", "")
-	fs.Var(ca.params, "param", "")
-	fs.StringVar(&ca.config, "config", "", "")
-	if withRun {
-		fs.BoolVar(&ca.dryRun, "dry-run", false, "")
-		fs.BoolVar(&ca.yes, "yes", false, "")
-	} else {
-		fs.StringVar(&ca.output, "o", "", "")
+func (a *app) cmdPlan(args []string) int {
+	fs := a.flagSet("plan")
+	cfgPath := configFlag(fs)
+	on := fs.String("on", "", "targets")
+	output := fs.String("o", "", "yaml or json")
+	params := paramFlag{}
+	fs.Var(params, "param", "k=v")
+	pos, exit := a.parse(fs, args)
+	if exit >= 0 {
+		return exit
 	}
-	if err := fs.Parse(args); err != nil {
-		return nil, 2
-	}
-	if fs.NArg() > 0 {
-		ca.script = fs.Arg(0)
-		if err := fs.Parse(fs.Args()[1:]); err != nil {
-			return nil, 2
-		}
+	if code := a.exactly(pos, 1, "a script path"); code >= 0 {
+		return code
 	}
 	switch {
-	case ca.script == "":
-		return nil, a.errf("a script path is required")
-	case fs.NArg() > 0:
-		return nil, a.errf("unexpected argument %q", fs.Arg(0))
-	case ca.on == "":
-		return nil, a.errf("--on is required (target or group names, comma-separated)")
-	case ca.output != "" && ca.output != "yaml" && ca.output != "json":
-		return nil, a.errf("-o must be yaml or json")
+	case *on == "":
+		return a.errf("--on is required (target or group names, comma-separated)")
+	case *output != "" && *output != "yaml" && *output != "json":
+		return a.errf("-o must be yaml or json")
 	}
-	return ca, 0
-}
-
-func (a *app) client(ca *commonArgs) (*core.Client, int) {
-	path := ca.config
-	if path == "" {
-		p, err := config.DefaultPath()
-		if err != nil {
-			return nil, a.errf("%v", err)
-		}
-		path = p
-	}
-	cfg, err := config.Load(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, a.errf("no config at %s (see examples/config.yaml)", path)
-		}
-		return nil, a.errf("%v", err)
-	}
-	var opts []core.Option
-	if a.provider != nil {
-		opts = append(opts, core.WithProvider(a.provider))
-	}
-	c, err := core.New(cfg, opts...)
-	if err != nil {
-		return nil, a.errf("%v", err)
-	}
-	return c, 0
-}
-
-func (a *app) buildPlan(ca *commonArgs) (*core.Client, *plan.Plan, int) {
-	c, code := a.client(ca)
-	if code != 0 {
-		return nil, nil, code
-	}
-	p, err := c.Plan(context.Background(), core.Request{
-		ScriptPath: ca.script,
-		Targets:    splitList(ca.on),
-		Params:     ca.params,
-	})
-	if err != nil {
-		return nil, nil, a.errf("%v", err)
-	}
-	return c, p, 0
-}
-
-func splitList(s string) []string {
-	var out []string
-	for _, p := range strings.Split(s, ",") {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-func (a *app) cmdPlan(args []string) int {
-	ca, code := a.parse("plan", args, false)
-	if code != 0 {
+	c, code := a.load(*cfgPath)
+	if code >= 0 {
 		return code
 	}
-	_, p, code := a.buildPlan(ca)
-	if code != 0 {
-		return code
+	p, err := c.Plan(background(), core.Request{ScriptPath: pos[0], Targets: splitList(*on), Params: params})
+	if err != nil {
+		return a.errf("%v", err)
 	}
-	if ca.output != "" {
-		return a.printManifests(p, ca.output)
+	if *output != "" {
+		return a.printManifests(p, *output)
 	}
 	printPlan(a.stdout, p)
 	return 0
 }
 
 func (a *app) cmdRun(args []string) int {
-	ca, code := a.parse("run", args, true)
-	if code != 0 {
+	fs := a.flagSet("run")
+	cfgPath := configFlag(fs)
+	on := fs.String("on", "", "targets")
+	dryRun := fs.Bool("dry-run", false, "print the plan and manifests, change nothing")
+	server := fs.Bool("server", false, "with --dry-run: also ask each cluster to validate the manifests")
+	yes := fs.Bool("yes", false, "confirm protected targets without prompting")
+	params := paramFlag{}
+	fs.Var(params, "param", "k=v")
+	pos, exit := a.parse(fs, args)
+	if exit >= 0 {
+		return exit
+	}
+	if code := a.exactly(pos, 1, "a script path"); code >= 0 {
 		return code
 	}
-	if !ca.dryRun && a.provider == nil {
-		return a.errf("this build has no cluster adapter yet; use --dry-run to see what would run")
+	switch {
+	case *on == "":
+		return a.errf("--on is required (target or group names, comma-separated)")
+	case *server && !*dryRun:
+		return a.errf("--server only applies to --dry-run")
 	}
-	c, p, code := a.buildPlan(ca)
-	if code != 0 {
+	c, code := a.load(*cfgPath)
+	if code >= 0 {
 		return code
 	}
-	if ca.dryRun {
+	ctx := background()
+	p, err := c.Plan(ctx, core.Request{ScriptPath: pos[0], Targets: splitList(*on), Params: params})
+	if err != nil {
+		return a.errf("%v", err)
+	}
+	if *dryRun {
 		printPlan(a.stdout, p)
 		fmt.Fprintln(a.stdout)
-		return a.printManifests(p, "yaml")
+		if code := a.printManifests(p, "yaml"); code != 0 {
+			return code
+		}
+		if *server {
+			if err := c.Validate(ctx, p); err != nil {
+				return a.failf("%v", err)
+			}
+			fmt.Fprintln(a.stderr, "foray: every cluster accepted the manifests (server-side dry run)")
+		}
+		return 0
 	}
-	confirmed, err := a.confirm(p, ca.yes)
+	confirmed, err := a.confirm(p, *yes)
 	if err != nil {
 		return a.errf("%v", err)
 	}
-	l, err := c.Launch(context.Background(), p, core.LaunchOptions{Confirmed: confirmed})
+	l, err := c.Launch(ctx, p, core.LaunchOptions{Confirmed: confirmed})
 	if err != nil {
 		return a.errf("%v", err)
 	}
-	return a.watch(l, p)
+	return a.watchLaunch(l, p)
 }
 
 // confirm returns the protected targets the user confirmed. The prompt is a
@@ -196,9 +142,9 @@ func (a *app) confirm(p *plan.Plan, yes bool) ([]string, error) {
 	return protected, nil
 }
 
-// watch renders a launch's events until it ends. Ctrl-C cancels the runs
+// watchLaunch renders a launch's events until it ends. Ctrl-C cancels the runs
 // (deleting their Jobs); a second Ctrl-C exits immediately.
-func (a *app) watch(l *core.Launch, p *plan.Plan) int {
+func (a *app) watchLaunch(l *core.Launch, p *plan.Plan) int {
 	sig := make(chan os.Signal, 2)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sig)
@@ -213,7 +159,11 @@ func (a *app) watch(l *core.Launch, p *plan.Plan) int {
 		}
 	}()
 
-	r := newRenderer(a.stdout, a.stderr, p)
+	width := 0
+	for _, r := range p.Runs {
+		width = max(width, len(r.Target))
+	}
+	r := newRenderer(a.stdout, a.stderr, width)
 	for ev := range l.Events() {
 		r.render(ev)
 	}
@@ -275,22 +225,6 @@ func joinKV(m map[string]string) string {
 }
 
 func (a *app) printManifests(p *plan.Plan, format string) int {
-	enc := func(v any) ([]byte, error) {
-		raw, err := json.Marshal(v)
-		if err != nil {
-			return nil, err
-		}
-		var m map[string]any
-		if err := json.Unmarshal(raw, &m); err != nil {
-			return nil, err
-		}
-		delete(m, "status")
-		dropNullTimestamps(m)
-		if format == "json" {
-			return json.MarshalIndent(m, "", "  ")
-		}
-		return yaml.Marshal(m)
-	}
 	if format == "json" {
 		b, err := json.MarshalIndent(p, "", "  ")
 		if err != nil {
@@ -310,7 +244,7 @@ func (a *app) printManifests(p *plan.Plan, format string) int {
 		}
 		fmt.Fprintf(a.stdout, "# run %s on %s\n", r.RunID, r.Target)
 		for _, o := range objs {
-			b, err := enc(o)
+			b, err := cleanYAML(o)
 			if err != nil {
 				return a.errf("%v", err)
 			}
@@ -323,8 +257,22 @@ func (a *app) printManifests(p *plan.Plan, format string) int {
 	return 0
 }
 
-// dropNullTimestamps removes the "creationTimestamp: null" that typed
-// Kubernetes objects serialize everywhere, which is noise in a dry run.
+// cleanYAML marshals a typed Kubernetes object without the "status" and
+// "creationTimestamp: null" noise typed objects serialize.
+func cleanYAML(v any) ([]byte, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, err
+	}
+	delete(m, "status")
+	dropNullTimestamps(m)
+	return yaml.Marshal(m)
+}
+
 func dropNullTimestamps(v any) {
 	switch x := v.(type) {
 	case map[string]any:

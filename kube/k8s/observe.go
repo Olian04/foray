@@ -130,7 +130,7 @@ func (o *observer) startLogs(ctx context.Context, pod string) {
 			o.send(ctx, kube.Observation{Kind: kube.ObsProgress, Message: fmt.Sprintf("could not read logs: %v", err)})
 			return
 		}
-		defer rc.Close()
+		defer func() { _ = rc.Close() }()
 		sc := bufio.NewScanner(rc)
 		sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
 		for sc.Scan() {

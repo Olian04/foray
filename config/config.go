@@ -26,6 +26,7 @@ const Ceiling = 7 * duration.Day
 // inside the container.
 const ScriptPlaceholder = "{script}"
 
+// Config is the client configuration. See docs/DESIGN.md for the schema.
 type Config struct {
 	Version int `json:"version"`
 	// Kubeconfig optionally overrides the standard kubeconfig loading rules.

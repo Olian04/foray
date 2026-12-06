@@ -1,0 +1,42 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: standard
+  enable:
+    - copyloopvar
+    - errorlint
+    - gocritic
+    - misspell
+    - revive
+    - unconvert
+    - usestdlibvars
+  settings:
+    errcheck:
+      # Writing to a terminal or tab writer: a failure has nowhere useful to go.
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+        - (*text/tabwriter.Writer).Flush
+    revive:
+      rules:
+        - name: exported
+        - name: error-return
+        - name: error-naming
+        - name: error-strings
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: receiver-naming
+        - name: blank-imports
+        - name: unused-parameter
+        - name: indent-error-flow
+        - name: increment-decrement
+        - name: var-naming
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

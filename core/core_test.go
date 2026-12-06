@@ -356,3 +356,76 @@ func TestLaunchRejectsBadInput(t *testing.T) {
 		t.Error("nil config")
 	}
 }
+
+func TestCancelDuringLaunchDeletesTheJob(t *testing.T) {
+	e := setup(t, map[string]string{"s.py": "x"})
+	ready := make(chan *Launch)
+	cl := &kubetest.Cluster{OnCreate: func(k kube.Kind) {
+		if k == kube.KindJob {
+			// Cancel after the Job exists but before the run registers it.
+			l := <-ready
+			if err := l.Cancel(context.Background()); err != nil {
+				t.Error(err)
+			}
+		}
+	}}
+	e.prov.Clusters = map[string]*kubetest.Cluster{"dev": cl}
+	p, _ := e.c.Plan(context.Background(), Request{ScriptPath: "s.py", Targets: []string{"dev"}})
+	l, err := e.c.Launch(context.Background(), p, LaunchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready <- l
+	r := l.Collect().Runs[0]
+	if r.Phase != PhaseCancelled {
+		t.Fatalf("phase %s: %+v", r.Phase, r)
+	}
+	if calls := strings.Join(cl.CallLog(), "|"); !strings.Contains(calls, "delete Job") || strings.Contains(calls, "unsuspend") {
+		t.Errorf("a cancelled launch must delete its Job and never start it: %s", calls)
+	}
+}
+
+func TestCancelDuringLaunchReportsAFailedCleanup(t *testing.T) {
+	e := setup(t, map[string]string{"s.py": "x"})
+	ready := make(chan *Launch)
+	cl := &kubetest.Cluster{
+		FailDelete: map[kube.Kind]error{kube.KindJob: kube.ErrForbidden},
+		OnCreate: func(k kube.Kind) {
+			if k == kube.KindJob {
+				l := <-ready
+				_ = l.Cancel(context.Background()) // its own delete fails too; ignored here
+			}
+		},
+	}
+	e.prov.Clusters = map[string]*kubetest.Cluster{"dev": cl}
+	p, _ := e.c.Plan(context.Background(), Request{ScriptPath: "s.py", Targets: []string{"dev"}})
+	l, _ := e.c.Launch(context.Background(), p, LaunchOptions{})
+	ready <- l
+	r := l.Collect().Runs[0]
+	if r.Phase != PhaseCancelled || !strings.Contains(r.Reason, "will not expire by itself") {
+		t.Errorf("a leaked suspended Job must be reported, not swallowed: %+v", r)
+	}
+}
+
+func TestProviderFailureIsARunError(t *testing.T) {
+	e := setup(t, map[string]string{"s.py": "x"})
+	e.prov.Err = map[string]error{"dev": errors.New("no such context")}
+	p, _ := e.c.Plan(context.Background(), Request{ScriptPath: "s.py", Targets: []string{"dev"}})
+	l, _ := e.c.Launch(context.Background(), p, LaunchOptions{})
+	r := l.Collect().Runs[0]
+	if r.Phase != PhaseError || !strings.Contains(r.Reason, "no such context") {
+		t.Errorf("%+v", r)
+	}
+}
+
+func TestObserveFailureAfterStartIsReportedHonestly(t *testing.T) {
+	e := setup(t, map[string]string{"s.py": "x"})
+	cl := &kubetest.Cluster{FailObserve: errors.New("watch refused")}
+	e.prov.Clusters = map[string]*kubetest.Cluster{"dev": cl}
+	p, _ := e.c.Plan(context.Background(), Request{ScriptPath: "s.py", Targets: []string{"dev"}})
+	l, _ := e.c.Launch(context.Background(), p, LaunchOptions{})
+	r := l.Collect().Runs[0]
+	if r.Phase != PhaseError || !strings.Contains(r.Reason, "will end by itself within its lease") {
+		t.Errorf("the run started and cannot be observed; say it will still expire: %+v", r)
+	}
+}

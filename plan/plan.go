@@ -61,6 +61,7 @@ type Plan struct {
 	Runs     []RunPlan  `json:"runs"`
 }
 
+// ScriptInfo identifies the script a plan was built from.
 type ScriptInfo struct {
 	Name   string `json:"name"`
 	SHA256 string `json:"sha256"`

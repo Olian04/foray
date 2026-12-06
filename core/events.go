@@ -9,6 +9,7 @@ import (
 // Kind is the type of an Event.
 type Kind string
 
+// The kinds of Event.
 const (
 	RunCreated     Kind = "run.created"  // Job (suspended) and run resources exist
 	RunStarted     Kind = "run.started"  // Job unsuspended
@@ -23,6 +24,7 @@ const (
 // Phase is how a run ended.
 type Phase = kube.Phase
 
+// The terminal phases of a run.
 const (
 	PhaseSucceeded        = kube.PhaseSucceeded
 	PhaseFailed           = kube.PhaseFailed
@@ -49,16 +51,19 @@ type Event struct {
 	Summary  *LaunchSummary `json:"summary,omitempty"`
 }
 
+// LogLine is one line of a run's output.
 type LogLine struct {
 	Stream string `json:"stream"`
 	Line   string `json:"line"`
 }
 
+// Cleanup records an object deleted before the run's Job was.
 type Cleanup struct {
 	Kind kube.Kind `json:"kind"`
 	Name string    `json:"name"`
 }
 
+// Finished is a run's terminal outcome.
 type Finished struct {
 	Phase    Phase  `json:"phase"`
 	ExitCode *int32 `json:"exitCode,omitempty"`
@@ -66,6 +71,7 @@ type Finished struct {
 	Reason   string `json:"reason,omitempty"`
 }
 
+// LaunchSummary is the final outcome of every run in a launch.
 type LaunchSummary struct {
 	Runs []RunResult `json:"runs"`
 }

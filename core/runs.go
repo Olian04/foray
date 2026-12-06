@@ -162,13 +162,16 @@ func (c *Client) Watch(ctx context.Context, ref RunRef) (<-chan Event, error) {
 	if err != nil {
 		return nil, err
 	}
-	obs, err := cl.Observe(ctx, info.Name)
+	octx, stopObserving := context.WithCancel(ctx)
+	obs, err := cl.Observe(octx, info.Name)
 	if err != nil {
+		stopObserving()
 		return nil, fmt.Errorf("watching run %q: %w", ref.RunID, err)
 	}
 	out := make(chan Event, 16)
 	go func() {
 		defer close(out)
+		defer stopObserving() // release the observer however the stream ends
 		var seq uint64
 		emit := func(ev Event) bool {
 			seq++

@@ -255,7 +255,7 @@ func TestLogs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rc.Close()
+	defer func() { _ = rc.Close() }()
 	b, _ := io.ReadAll(rc)
 	if !strings.Contains(string(b), "fake logs") {
 		t.Errorf("logs: %q", b)

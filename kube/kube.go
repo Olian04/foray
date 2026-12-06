@@ -33,6 +33,7 @@ type Object interface {
 // Kind names the object kinds foray creates and deletes.
 type Kind string
 
+// The kinds of object foray creates and deletes.
 const (
 	KindJob            Kind = "Job"
 	KindConfigMap      Kind = "ConfigMap"
@@ -45,6 +46,7 @@ const (
 // Phase is how a run ended.
 type Phase string
 
+// The terminal phases of a run.
 const (
 	PhaseSucceeded        Phase = "succeeded"
 	PhaseFailed           Phase = "failed" // the script exited non-zero
@@ -56,6 +58,7 @@ const (
 // ObsKind is the type of an Observation.
 type ObsKind string
 
+// The kinds of Observation.
 const (
 	ObsProgress ObsKind = "progress"
 	ObsLog      ObsKind = "log"
@@ -121,6 +124,7 @@ type Selector struct {
 // RunState is a run's coarse state as visible from its Job.
 type RunState string
 
+// The coarse states of a run as visible from its Job.
 const (
 	StateSuspended RunState = "suspended" // created but never started
 	StateRunning   RunState = "running"   // started, not finished (includes pending pods)

@@ -5,9 +5,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
+	"time"
 
+	"github.com/Olian04/foray/config"
+	"github.com/Olian04/foray/core"
+	"github.com/Olian04/foray/images"
 	"github.com/Olian04/foray/kube"
+	"github.com/Olian04/foray/kube/k8s"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -15,36 +19,65 @@ var version = "dev"
 
 const usage = `foray: run short-lived scripts on Kubernetes, leave nothing behind
 
-Usage:
+Launch a script:
   foray plan <script> --on <targets> [--param k=v]... [-o yaml|json]
-  foray run  <script> --on <targets> [--param k=v]... [--dry-run] [--yes]
+  foray run  <script> --on <targets> [--param k=v]... [--dry-run [--server]] [--yes]
+
+Manage runs:
+  foray ls    [--on <targets>] [--launch <id>] [--mine]
+  foray logs  <run-id> --on <target> [-f] [--since <duration>]
+  foray watch <run-id> --on <target>
+  foray rm    <run-id> --on <target>        stop and delete a run
+  foray gc    [--on <targets>] [--grace <duration>] [--dry-run]
+
+Prepare and check targets:
+  foray init   <target> [--create-namespace]
+  foray doctor [--on <targets>]
+  foray images sync [--on <targets>] [--platform <os/arch>]
+
   foray version
 
-Flags (plan, run):
-  --on        comma-separated target and group names (required)
-  --param     script parameter k=v, repeatable
-  --config    config file (default: $XDG_CONFIG_HOME/foray/config.yaml)
-  -o          plan only: print manifests as yaml or json instead of a summary
+Common flag:
+  --config   config file (default: $XDG_CONFIG_HOME/foray/config.yaml)
 
-Flags (run):
-  --dry-run   print the plan and manifests, change nothing
-  --yes       confirm protected targets without prompting (required when
-              stdin is not a terminal)
+Targets are names or groups from the config, comma-separated. Commands that
+take no --on use every configured target.
 
-Exit codes: 0 all runs succeeded, 1 a run did not succeed, 2 usage or plan error.
+Exit codes: 0 success, 1 a run or check did not succeed, 2 usage or plan error,
+130 interrupted while watching.
 `
 
+// app holds the front-end's dependencies so tests can replace them.
 type app struct {
 	stdin       io.Reader
 	stdout      io.Writer
 	stderr      io.Writer
 	interactive bool
-	// provider reaches clusters. Nil means this build has no cluster adapter.
-	provider kube.Provider
+	now         func() time.Time
+
+	// newProvider builds the cluster provider for a loaded config.
+	newProvider func(*config.Config) kube.Provider
+	// newSyncer builds an image syncer, optionally for one platform.
+	newSyncer func(platform string) (core.ImageSyncer, error)
+	// checker verifies images for doctor.
+	checker core.ImageChecker
 }
 
 func main() {
-	a := &app{stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr}
+	a := &app{
+		stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr, now: time.Now,
+		newProvider: func(cfg *config.Config) kube.Provider { return k8s.NewProvider(cfg.Kubeconfig) },
+		newSyncer: func(platform string) (core.ImageSyncer, error) {
+			var opts []images.Option
+			if platform != "" {
+				opts = append(opts, images.WithPlatform(platform))
+			}
+			return images.New(opts...)
+		},
+	}
+	if reg, err := images.New(); err == nil {
+		a.checker = reg
+	}
 	if fi, err := os.Stdin.Stat(); err == nil {
 		a.interactive = fi.Mode()&os.ModeCharDevice != 0
 	}
@@ -56,11 +89,28 @@ func (a *app) run(args []string) int {
 		fmt.Fprint(a.stderr, usage)
 		return 2
 	}
+	rest := args[1:]
 	switch args[0] {
 	case "plan":
-		return a.cmdPlan(args[1:])
+		return a.cmdPlan(rest)
 	case "run":
-		return a.cmdRun(args[1:])
+		return a.cmdRun(rest)
+	case "ls":
+		return a.cmdLs(rest)
+	case "logs":
+		return a.cmdLogs(rest)
+	case "watch":
+		return a.cmdWatch(rest)
+	case "rm":
+		return a.cmdRm(rest)
+	case "gc":
+		return a.cmdGC(rest)
+	case "init":
+		return a.cmdInit(rest)
+	case "doctor":
+		return a.cmdDoctor(rest)
+	case "images":
+		return a.cmdImages(rest)
 	case "version", "--version":
 		fmt.Fprintln(a.stdout, "foray", version)
 		return 0
@@ -78,19 +128,8 @@ func (a *app) errf(format string, args ...any) int {
 	return 2
 }
 
-// paramFlag collects repeated --param k=v flags.
-type paramFlag map[string]string
-
-func (p paramFlag) String() string { return fmt.Sprint(map[string]string(p)) }
-
-func (p paramFlag) Set(s string) error {
-	k, v, ok := strings.Cut(s, "=")
-	if !ok || k == "" {
-		return fmt.Errorf("want k=v, got %q", s)
-	}
-	if _, dup := p[k]; dup {
-		return fmt.Errorf("parameter %q given twice", k)
-	}
-	p[k] = v
-	return nil
+// failf reports an operational failure (not a usage error).
+func (a *app) failf(format string, args ...any) int {
+	fmt.Fprintf(a.stderr, "foray: "+format+"\n", args...)
+	return 1
 }

@@ -15,6 +15,7 @@ import (
 // Duration is a time.Duration that unmarshals from a string like "7d".
 type Duration time.Duration
 
+// Units beyond what time.Duration defines.
 const (
 	Day  = 24 * time.Hour
 	Week = 7 * Day
@@ -75,8 +76,11 @@ func (d Duration) Std() time.Duration { return time.Duration(d) }
 
 func (d Duration) String() string { return time.Duration(d).String() }
 
+// MarshalJSON encodes the duration as a string such as "10m0s".
 func (d Duration) MarshalJSON() ([]byte, error) { return json.Marshal(d.String()) }
 
+// UnmarshalJSON decodes a string such as "10m" or "7d". Numbers are rejected
+// because they carry no unit.
 func (d *Duration) UnmarshalJSON(b []byte) error {
 	var s string
 	if err := json.Unmarshal(b, &s); err != nil {

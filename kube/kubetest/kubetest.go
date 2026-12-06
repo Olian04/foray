@@ -41,6 +41,11 @@ type Cluster struct {
 	FailList error
 	FailLogs error
 
+	// OnCreate, if set, runs inside Create after the call is recorded and
+	// before it returns, without any lock held. Tests use it to inject events
+	// (such as a cancellation) at a precise point of a launch.
+	OnCreate func(kube.Kind)
+
 	// Script is replayed by Observe. If it does not end with ObsDone, Observe
 	// stays open until the Job is deleted or ctx ends.
 	Script []kube.Observation
@@ -92,10 +97,14 @@ func kindOf(obj kube.Object) kube.Kind {
 	return "Unknown"
 }
 
+// Create records the call and stores a copy of obj with a generated UID.
 func (c *Cluster) Create(_ context.Context, obj kube.Object) (kube.Object, error) {
 	c.init()
 	k := kindOf(obj)
 	c.call("create %s %s", k, obj.GetName())
+	if c.OnCreate != nil {
+		c.OnCreate(k)
+	}
 	if err := c.FailCreate[k]; err != nil {
 		return nil, err
 	}
@@ -107,17 +116,20 @@ func (c *Cluster) Create(_ context.Context, obj kube.Object) (kube.Object, error
 	return stored, nil
 }
 
+// DryRun records the call and fails if FailDryRun names the kind.
 func (c *Cluster) DryRun(_ context.Context, obj kube.Object) error {
 	k := kindOf(obj)
 	c.call("dryrun %s %s", k, obj.GetName())
 	return c.FailDryRun[k]
 }
 
+// Unsuspend records the call.
 func (c *Cluster) Unsuspend(_ context.Context, job string) error {
 	c.call("unsuspend Job %s", job)
 	return nil
 }
 
+// Delete records the call; deleting a Job ends any open Observe stream.
 func (c *Cluster) Delete(_ context.Context, kind kube.Kind, name string) error {
 	c.init()
 	c.call("delete %s %s", kind, name)
@@ -136,33 +148,39 @@ func (c *Cluster) Delete(_ context.Context, kind kube.Kind, name string) error {
 	return nil
 }
 
+// Observe replays Script, then waits for the Job to be deleted or ctx to end.
 func (c *Cluster) Observe(ctx context.Context, job string) (<-chan kube.Observation, error) {
 	c.init()
 	c.call("observe Job %s", job)
 	if c.FailObserve != nil {
 		return nil, c.FailObserve
 	}
+	// Snapshot the script now: the goroutine must not read fields the test
+	// may change after Observe returns.
+	script := append([]kube.Observation(nil), c.Script...)
+	jobDeleted := c.jobDeleted
 	out := make(chan kube.Observation)
 	go func() {
 		defer close(out)
-		for _, o := range c.Script {
+		for _, o := range script {
 			select {
 			case out <- o:
 			case <-ctx.Done():
 				return
 			}
 		}
-		if n := len(c.Script); n > 0 && c.Script[n-1].Kind == kube.ObsDone {
+		if n := len(script); n > 0 && script[n-1].Kind == kube.ObsDone {
 			return
 		}
 		select {
-		case <-c.jobDeleted:
+		case <-jobDeleted:
 		case <-ctx.Done():
 		}
 	}()
 	return out, nil
 }
 
+// List returns Runs filtered by the selector.
 func (c *Cluster) List(_ context.Context, sel kube.Selector) ([]kube.RunInfo, error) {
 	c.call("list")
 	if c.FailList != nil {
@@ -181,6 +199,7 @@ func (c *Cluster) List(_ context.Context, sel kube.Selector) ([]kube.RunInfo, er
 	return out, nil
 }
 
+// Logs returns LogText.
 func (c *Cluster) Logs(_ context.Context, job string, _ kube.LogOptions) (io.ReadCloser, error) {
 	c.call("logs Job %s", job)
 	if c.FailLogs != nil {
@@ -189,11 +208,13 @@ func (c *Cluster) Logs(_ context.Context, job string, _ kube.LogOptions) (io.Rea
 	return io.NopCloser(strings.NewReader(c.LogText)), nil
 }
 
+// Probe returns ProbeResult and ProbeErr.
 func (c *Cluster) Probe(context.Context) (kube.Probe, error) {
 	c.call("probe")
 	return c.ProbeResult, c.ProbeErr
 }
 
+// EnsureNamespace returns NamespaceCreated and NamespaceErr.
 func (c *Cluster) EnsureNamespace(context.Context) (bool, error) {
 	c.call("ensure-namespace")
 	return c.NamespaceCreated, c.NamespaceErr
@@ -222,6 +243,7 @@ type Provider struct {
 	Err map[string]error
 }
 
+// Cluster returns the fake registered under the target's name.
 func (p *Provider) Cluster(_ context.Context, t config.Target) (kube.Cluster, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

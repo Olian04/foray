@@ -247,7 +247,7 @@ func TestLogsAndCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := io.ReadAll(rc)
-	rc.Close()
+	_ = rc.Close()
 	if string(b) != "line one\n" {
 		t.Errorf("logs: %q", b)
 	}

@@ -204,8 +204,11 @@ func (r *runner) execute() Finished {
 		return errorFinish("creating Job: %v", err)
 	}
 	if !l.register(handle{cluster: cl, job: job.Name}) {
-		r.deleteJob(cl, job.Name)
-		return Finished{Phase: PhaseCancelled, Reason: "cancelled during launch"}
+		reason := "cancelled during launch"
+		if err := r.deleteJob(cl, job.Name); err != nil {
+			reason += fmt.Sprintf("; ALSO could not delete the Job %s (%v). It is suspended and will not expire by itself: delete it manually or run `foray gc`", job.Name, err)
+		}
+		return Finished{Phase: PhaseCancelled, Reason: reason}
 	}
 
 	owner := metav1.OwnerReference{
