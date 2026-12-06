@@ -1,7 +1,7 @@
 # foray: client-side ephemeral script runner for Kubernetes
 
 Status: premise and v1 scope locked; image delivery and a few details open.
-Last updated 2026-12-06. Name: **foray**. Label/annotation prefix: `foray.olian.me/`.
+Last updated 2026-12-06. Module: github.com/Olian04/foray. Name: **foray**. Label/annotation prefix: `foray.olian.me/`.
 
 ## Problem
 Run small scripts (playbook, single query, short-lived endpoint) on any
@@ -41,7 +41,17 @@ leftover temporary resources.
    `ttlSecondsAfterFinished` (cleanup). Owned objects carry an
    `ownerReference` to the Job, so deletion cascades.
 3. **Atomic create.** Create the Job `suspend: true` -> create owned objects
-   -> unsuspend. A client crash mid-launch never yields a running half-run.
+   -> unsuspend. Nothing runs until every object exists. **Known gap
+   (found while implementing core):** a suspended Job has no lease. Its
+   `activeDeadlineSeconds` starts only when it is unsuspended and its
+   `ttlSecondsAfterFinished` only after it finishes, so a client that dies
+   between creating the Job and unsuspending it leaves a suspended Job (and
+   its owned objects, including the Secret if already created) that never
+   expires. Launch deletes the Job on any error it can observe and says so
+   loudly if that delete fails, but a crashed client cannot. Mitigation:
+   a `foray gc` command that deletes foray Jobs still suspended after a short
+   grace period (annotated with creation time), and `ls` flagging them.
+   Planned, not yet built.
 4. **Names are generated, never chosen** (`run-<id>`). No collisions.
 5. **Stateless client.** The cluster is the source of truth; runs found by
    labels (managed-by, run id, launch id, deployer). `ls` works anywhere.
@@ -298,7 +308,7 @@ type Event struct {
 | `run.started` | Job unsuspended |
 | `run.progress` | Pod phase and reason, e.g. `ImagePullBackOff`, `Unschedulable` |
 | `run.log` | stream (stdout/stderr), line, timestamp |
-| `run.finished` | **terminal**: Phase = `succeeded` \| `failed` (non-zero exit) \| `deadline_exceeded` \| `error` (could not launch or lost the cluster); ExitCode; Result (termination message); Reason |
+| `run.finished` | **terminal**: Phase = `succeeded` \| `failed` (non-zero exit) \| `deadline_exceeded` \| `cancelled` \| `error` (could not launch or lost the cluster); ExitCode; Result (termination message); Reason |
 | `run.cleanup` | what was deleted (e.g. the Secret) |
 | `run.warning` | non-fatal, e.g. failed to delete a Secret (TTL is the backstop; names the object) |
 | `launch.finished` | summary across runs |
@@ -326,5 +336,7 @@ are then bounded by their lease and can be reattached with `foray watch`.
 - Notebook header location (first cell?) and execution mode.
 - Confirm config decisions: mirror rewrite rule, unraisable 7d ceiling, groups, protected-confirmation UX.
 - Confirm termination-message path writable under pod defaults; param env naming.
-- Go module path.
+- `foray gc` for stale suspended Jobs (see decision 3).
+- Real client-go cluster adapter (`kube.Cluster`); only the interface and an in-memory fake exist.
+- Run discovery (`List`), `Watch`/reattach and `Logs` on the cluster interface.
 - Confirm core decisions: safety enforced in core, events derived from cluster, Ctrl-C cancels, no fail-fast.
