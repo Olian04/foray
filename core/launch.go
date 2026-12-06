@@ -39,7 +39,7 @@ type Launch struct {
 }
 
 type handle struct {
-	cluster kube.Cluster
+	cluster kube.Launcher
 	job     string
 }
 
@@ -105,7 +105,7 @@ func (l *Launch) Cancel(ctx context.Context) error {
 	l.mu.Unlock()
 	var errs []error
 	for _, h := range hs {
-		if err := h.cluster.Delete(ctx, kube.KindJob, h.job); err != nil {
+		if err := h.cluster.Delete(ctx, kube.KindJob, h.job); err != nil && !errors.Is(err, kube.ErrNotFound) {
 			errs = append(errs, fmt.Errorf("deleting Job %s: %w", h.job, err))
 		}
 	}
@@ -285,7 +285,7 @@ func (r *runner) execute() Finished {
 // abort undoes a half-built launch. A Job that never started has no lease: it
 // is suspended, so neither its deadline nor its TTL ever begins. If the Job
 // cannot be deleted here, say so loudly.
-func (r *runner) abort(cl kube.Cluster, job, format string, a ...any) Finished {
+func (r *runner) abort(cl kube.Launcher, job, format string, a ...any) Finished {
 	cause := fmt.Sprintf(format, a...)
 	if err := r.deleteJob(cl, job); err != nil {
 		cause += fmt.Sprintf("; ALSO could not delete the half-built Job %s (%v). It is suspended and will not expire by itself: delete it manually", job, err)
@@ -293,10 +293,13 @@ func (r *runner) abort(cl kube.Cluster, job, format string, a ...any) Finished {
 	return Finished{Phase: PhaseError, Reason: cause}
 }
 
-func (r *runner) deleteJob(cl kube.Cluster, job string) error {
+func (r *runner) deleteJob(cl kube.Launcher, job string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.l.ctx), 15*time.Second)
 	defer cancel()
-	return cl.Delete(ctx, kube.KindJob, job)
+	if err := cl.Delete(ctx, kube.KindJob, job); err != nil && !errors.Is(err, kube.ErrNotFound) {
+		return err
+	}
+	return nil
 }
 
 // secretValues reads the local value of each secret. Values live only in

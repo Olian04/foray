@@ -4,6 +4,8 @@ package kubetest
 import (
 	"context"
 	"fmt"
+	"io"
+	"strings"
 	"sync"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -15,20 +17,43 @@ import (
 	"github.com/Olian04/foray/kube"
 )
 
-// Cluster records every call and replays scripted observations.
+var (
+	_ kube.Cluster  = (*Cluster)(nil)
+	_ kube.Provider = (*Provider)(nil)
+)
+
+// Cluster records every call and replays scripted behaviour. Configure the
+// exported fields before use; do not change them while a call is in flight.
 type Cluster struct {
 	mu sync.Mutex
 	// Calls is a chronological log such as "create Job foray-x".
 	Calls []string
 	// Created holds a copy of every created object, in order.
 	Created []kube.Object
-	// FailCreate makes Create fail for a kind.
+
+	// FailCreate, FailDelete and FailDryRun make the call fail for a kind.
 	FailCreate map[kube.Kind]error
-	// FailDelete makes Delete fail for a kind.
 	FailDelete map[kube.Kind]error
+	FailDryRun map[kube.Kind]error
+	// FailObserve makes Observe fail up front.
+	FailObserve error
+	// FailList and FailLogs make those calls fail.
+	FailList error
+	FailLogs error
+
 	// Script is replayed by Observe. If it does not end with ObsDone, Observe
 	// stays open until the Job is deleted or ctx ends.
 	Script []kube.Observation
+	// Runs is returned by List, filtered by the selector.
+	Runs []kube.RunInfo
+	// LogText is returned by Logs.
+	LogText string
+	// ProbeResult and ProbeErr are returned by Probe.
+	ProbeResult kube.Probe
+	ProbeErr    error
+	// NamespaceCreated is returned by EnsureNamespace; NamespaceErr fails it.
+	NamespaceCreated bool
+	NamespaceErr     error
 
 	jobDeleted chan struct{}
 	once       sync.Once
@@ -82,6 +107,12 @@ func (c *Cluster) Create(_ context.Context, obj kube.Object) (kube.Object, error
 	return stored, nil
 }
 
+func (c *Cluster) DryRun(_ context.Context, obj kube.Object) error {
+	k := kindOf(obj)
+	c.call("dryrun %s %s", k, obj.GetName())
+	return c.FailDryRun[k]
+}
+
 func (c *Cluster) Unsuspend(_ context.Context, job string) error {
 	c.call("unsuspend Job %s", job)
 	return nil
@@ -94,6 +125,8 @@ func (c *Cluster) Delete(_ context.Context, kind kube.Kind, name string) error {
 		return err
 	}
 	if kind == kube.KindJob {
+		c.mu.Lock()
+		defer c.mu.Unlock()
 		select {
 		case <-c.jobDeleted:
 		default:
@@ -106,6 +139,9 @@ func (c *Cluster) Delete(_ context.Context, kind kube.Kind, name string) error {
 func (c *Cluster) Observe(ctx context.Context, job string) (<-chan kube.Observation, error) {
 	c.init()
 	c.call("observe Job %s", job)
+	if c.FailObserve != nil {
+		return nil, c.FailObserve
+	}
 	out := make(chan kube.Observation)
 	go func() {
 		defer close(out)
@@ -127,7 +163,43 @@ func (c *Cluster) Observe(ctx context.Context, job string) (<-chan kube.Observat
 	return out, nil
 }
 
-// Find returns the first created object of type T, or nil.
+func (c *Cluster) List(_ context.Context, sel kube.Selector) ([]kube.RunInfo, error) {
+	c.call("list")
+	if c.FailList != nil {
+		return nil, c.FailList
+	}
+	var out []kube.RunInfo
+	for _, r := range c.Runs {
+		if sel.LaunchID != "" && r.LaunchID != sel.LaunchID {
+			continue
+		}
+		if sel.RunID != "" && r.RunID != sel.RunID {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func (c *Cluster) Logs(_ context.Context, job string, _ kube.LogOptions) (io.ReadCloser, error) {
+	c.call("logs Job %s", job)
+	if c.FailLogs != nil {
+		return nil, c.FailLogs
+	}
+	return io.NopCloser(strings.NewReader(c.LogText)), nil
+}
+
+func (c *Cluster) Probe(context.Context) (kube.Probe, error) {
+	c.call("probe")
+	return c.ProbeResult, c.ProbeErr
+}
+
+func (c *Cluster) EnsureNamespace(context.Context) (bool, error) {
+	c.call("ensure-namespace")
+	return c.NamespaceCreated, c.NamespaceErr
+}
+
+// Find returns the first created object of type T, or the zero value.
 func Find[T kube.Object](c *Cluster) T {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -142,9 +214,12 @@ func Find[T kube.Object](c *Cluster) T {
 
 // Provider hands out one fake Cluster per target name.
 type Provider struct {
-	mu       sync.Mutex
+	mu sync.Mutex
+	// Clusters are pre-registered fakes by target name; missing names get an
+	// empty Cluster on first use.
 	Clusters map[string]*Cluster
-	Err      map[string]error
+	// Err makes opening a target fail.
+	Err map[string]error
 }
 
 func (p *Provider) Cluster(_ context.Context, t config.Target) (kube.Cluster, error) {
