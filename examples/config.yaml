@@ -1,0 +1,40 @@
+# Copy to ~/.config/foray/config.yaml and edit. Contains no secrets.
+version: 1
+
+# Lower the lifetime ceiling (deadline + ttl) for every target. The built-in
+# ceiling is 7d and cannot be raised here.
+# max_lifetime: 24h
+
+runtimes:
+  python:
+    suffixes: [.py]
+    image: docker.io/library/python:3.12-slim
+    command: [python3, "{script}"]
+  bash:
+    suffixes: [.sh]
+    image: docker.io/library/bash:5
+    command: [bash, "{script}"]
+  deno:
+    suffixes: [] # .ts is ambiguous, so scripts name this runtime in their header
+    image: docker.io/denoland/deno:2
+    command: [deno, run, "{script}"]
+
+targets:
+  dev:
+    context: kind-dev # a kubeconfig context
+    namespace: foray  # shared scratch namespace; must exist
+  prod-east:
+    context: gke_acme_prod_east
+    namespace: foray
+    protected: true   # launches need confirmation
+    max_lifetime: 24h
+    registry: registry.acme.example/mirror # mirror for runtime images
+  prod-west:
+    context: gke_acme_prod_west
+    namespace: foray
+    protected: true
+    images:
+      python: registry.acme.example/tools/python:3.12
+
+groups:
+  prod: [prod-east, prod-west]
