@@ -89,3 +89,15 @@ func (s LaunchSummary) Succeeded() bool {
 	}
 	return len(s.Runs) > 0
 }
+
+// observationEvent translates a progress or log observation into an Event
+// (without envelope fields). It reports false for any other kind.
+func observationEvent(o kube.Observation) (Event, bool) {
+	switch o.Kind {
+	case kube.ObsProgress:
+		return Event{Kind: RunProgress, Message: o.Message}, true
+	case kube.ObsLog:
+		return Event{Kind: RunLog, Log: &LogLine{Stream: o.Stream, Line: o.Line}}, true
+	}
+	return Event{}, false
+}

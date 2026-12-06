@@ -12,11 +12,34 @@ import (
 	"os/user"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Olian04/foray/config"
 	"github.com/Olian04/foray/kube"
 	"github.com/Olian04/foray/plan"
 )
+
+// Sentinel errors, matched with errors.Is.
+var (
+	// ErrNoProvider is returned by operations that need a cluster when the
+	// Client was built without WithProvider.
+	ErrNoProvider = errors.New("core: no cluster provider configured")
+	// ErrRunNotFound means no foray run with that ID exists on the target.
+	ErrRunNotFound = errors.New("run not found")
+)
+
+// ImageSyncer copies a container image between registries.
+type ImageSyncer interface {
+	// Sync makes dst identical to src. It reports copied=false when dst
+	// already held the same content and nothing was transferred.
+	Sync(ctx context.Context, src, dst string) (copied bool, err error)
+}
+
+// ImageChecker tests whether an image reference resolves in its registry, as
+// seen from this machine (not necessarily from the cluster's nodes).
+type ImageChecker interface {
+	Exists(ctx context.Context, ref string) (bool, error)
+}
 
 // Client is the entry point. It is safe for concurrent use.
 type Client struct {
@@ -24,6 +47,9 @@ type Client struct {
 	provider kube.Provider
 	planOpts plan.Options
 	readFile func(string) ([]byte, error)
+	now      func() time.Time
+	syncer   ImageSyncer
+	checker  ImageChecker
 }
 
 type Option func(*Client)
@@ -35,6 +61,15 @@ func WithProvider(p kube.Provider) Option { return func(c *Client) { c.provider 
 // WithPlanOptions overrides plan defaults (IDs, deployer, secret lookup).
 func WithPlanOptions(o plan.Options) Option { return func(c *Client) { c.planOpts = o } }
 
+// WithClock overrides the clock used for age calculations (gc).
+func WithClock(now func() time.Time) Option { return func(c *Client) { c.now = now } }
+
+// WithImageSyncer enables SyncImages.
+func WithImageSyncer(s ImageSyncer) Option { return func(c *Client) { c.syncer = s } }
+
+// WithImageChecker enables the image checks in Doctor.
+func WithImageChecker(ic ImageChecker) Option { return func(c *Client) { c.checker = ic } }
+
 // WithReadFile overrides how script and secret files are read.
 func WithReadFile(f func(string) ([]byte, error)) Option { return func(c *Client) { c.readFile = f } }
 
@@ -43,7 +78,7 @@ func New(cfg *config.Config, opts ...Option) (*Client, error) {
 	if cfg == nil {
 		return nil, errors.New("core: config is required")
 	}
-	c := &Client{cfg: cfg, readFile: os.ReadFile}
+	c := &Client{cfg: cfg, readFile: os.ReadFile, now: time.Now}
 	for _, o := range opts {
 		o(c)
 	}

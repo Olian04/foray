@@ -58,7 +58,7 @@ func (c *Client) Launch(ctx context.Context, p *plan.Plan, o LaunchOptions) (*La
 		return nil, fmt.Errorf("core: plan version %d is not supported (want %d)", p.Version, plan.Version)
 	}
 	if c.provider == nil {
-		return nil, errors.New("core: no cluster provider configured")
+		return nil, ErrNoProvider
 	}
 	if missing := unconfirmed(p, o.Confirmed); len(missing) > 0 {
 		return nil, &NotConfirmedError{Targets: missing}
@@ -246,16 +246,12 @@ func (r *runner) execute() Finished {
 	}
 	var done *kube.Observation
 	for o := range obs {
-		switch o.Kind {
-		case kube.ObsProgress:
-			r.emit(Event{Kind: RunProgress, Message: o.Message})
-		case kube.ObsLog:
-			r.emit(Event{Kind: RunLog, Log: &LogLine{Stream: o.Stream, Line: o.Line}})
-		case kube.ObsDone:
+		if ev, ok := observationEvent(o); ok {
+			r.emit(ev)
+		}
+		if o.Kind == kube.ObsDone {
 			o := o
 			done = &o
-		}
-		if done != nil {
 			break
 		}
 	}
