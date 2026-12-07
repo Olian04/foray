@@ -77,7 +77,7 @@ func (a *app) cmdRun(args []string) int {
 	case *server && !*dryRun:
 		return a.errf("--server only applies to --dry-run")
 	}
-	c, code := a.load(*cfgPath)
+	c, code := a.loadWithHistory(*cfgPath)
 	if code >= 0 {
 		return code
 	}

@@ -50,6 +50,7 @@ type Client struct {
 	now      func() time.Time
 	syncer   ImageSyncer
 	checker  ImageChecker
+	store    Store
 }
 
 // Option configures a Client.

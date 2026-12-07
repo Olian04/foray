@@ -156,3 +156,55 @@ func TestValidate(t *testing.T) {
 		}
 	}
 }
+
+func TestHistoryDefaults(t *testing.T) {
+	c, err := Parse([]byte(good))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := c.History
+	if !h.On() || h.KeepFor() != DefaultRetention || h.LogCap() != DefaultMaxLogBytes {
+		t.Errorf("defaults: on=%v keep=%s cap=%d", h.On(), h.KeepFor(), h.LogCap())
+	}
+}
+
+func TestHistoryConfigured(t *testing.T) {
+	c, err := Parse([]byte(good + "history:\n  enabled: false\n  path: /x/h.db\n  retention: 0s\n  max_log_bytes: 1024\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := c.History
+	if h.On() {
+		t.Error("enabled: false must disable history")
+	}
+	if h.KeepFor() != 0 {
+		t.Errorf("retention 0s means forever, got %s", h.KeepFor())
+	}
+	if h.LogCap() != 1024 {
+		t.Errorf("cap = %d", h.LogCap())
+	}
+	if p, err := h.DBPath(); err != nil || p != "/x/h.db" {
+		t.Errorf("path = %q, %v", p, err)
+	}
+}
+
+func TestHistoryRejectsBadValues(t *testing.T) {
+	if _, err := Parse([]byte(good + "history:\n  max_log_bytes: -1\n")); err == nil {
+		t.Error("a negative log cap must be rejected")
+	}
+	if _, err := Parse([]byte(good + "history:\n  retnetion: 1d\n")); err == nil {
+		t.Error("unknown history fields must be rejected")
+	}
+}
+
+func TestDefaultHistoryPath(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", "/state")
+	if p, err := DefaultHistoryPath(); err != nil || p != "/state/foray/history.db" {
+		t.Errorf("got %q, %v", p, err)
+	}
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("HOME", "/home/u")
+	if p, err := DefaultHistoryPath(); err != nil || p != "/home/u/.local/state/foray/history.db" {
+		t.Errorf("got %q, %v", p, err)
+	}
+}

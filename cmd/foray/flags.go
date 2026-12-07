@@ -75,6 +75,17 @@ func configFlag(fs *flag.FlagSet) *string {
 // load reads the config and builds a core.Client. Image support is attached
 // only when asked for, since building it can fail on a bad platform.
 func (a *app) load(path string, opts ...core.Option) (*core.Client, int) {
+	return a.loadWith(path, false, opts...)
+}
+
+// loadWithHistory is load plus the local run history, for the commands that
+// record or read it. A history that cannot be opened is reported and skipped:
+// it must never stop a run.
+func (a *app) loadWithHistory(path string, opts ...core.Option) (*core.Client, int) {
+	return a.loadWith(path, true, opts...)
+}
+
+func (a *app) loadWith(path string, history bool, opts ...core.Option) (*core.Client, int) {
 	if path == "" {
 		p, err := config.DefaultPath()
 		if err != nil {
@@ -91,6 +102,15 @@ func (a *app) load(path string, opts ...core.Option) (*core.Client, int) {
 	}
 	if a.newProvider != nil {
 		opts = append([]core.Option{core.WithProvider(a.newProvider(cfg))}, opts...)
+	}
+	if history && a.openStore != nil && cfg.History.On() {
+		st, closer, err := a.openStore(cfg)
+		if err != nil {
+			fmt.Fprintf(a.stderr, "foray: warning: local history is unavailable (%v); continuing without it\n", err)
+		} else {
+			a.closers = append(a.closers, closer)
+			opts = append(opts, core.WithStore(st))
+		}
 	}
 	if a.now != nil {
 		opts = append([]core.Option{core.WithClock(a.now)}, opts...)

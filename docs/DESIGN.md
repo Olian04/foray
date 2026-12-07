@@ -55,8 +55,9 @@ leftover temporary resources.
    Built: `foray gc` and the `stale` state in `foray ls`. GC refuses a grace
    period under one minute so it cannot delete a launch still being assembled.
 4. **Names are generated, never chosen** (`run-<id>`). No collisions.
-5. **Stateless client.** The cluster is the source of truth; runs found by
-   labels (managed-by, run id, launch id, deployer). `ls` works anywhere.
+5. **The cluster is the source of truth for live state.** Runs are found by
+   labels (managed-by, run id, launch id, deployer). `ls` works anywhere. The
+   client keeps a local *history* (decision 9) but nothing ever depends on it.
 6. **Header**: language-specific comment syntax containing YAML, closed by an
    explicit end delimiter before the rest of the script. Script stays a
    valid file in its own language. Notebooks are a script format whose header
@@ -85,6 +86,26 @@ leftover temporary resources.
     failed); front-ends only consume that stream. v1 front-end = CLI.
 14. **Out of scope**: composition between scripts, persistent endpoints,
     interactive remote kernels.
+
+9. **Local run history (decided 2026-12-07).** A Job's result dies with its
+   lease (default ttl 1h), so the client keeps a SQLite file of past runs:
+   metadata, outcome, the script source (snapshot) and the full log. Rules that
+   keep it from becoming a second source of truth:
+   - It only remembers. Live state (`ls`, `watch`, `rm`, `gc`) always comes from
+     the cluster; nothing in launch, cancel or gc reads the history.
+   - It is a sink on the event stream: core defines `Recorder`/`History`/`Store`
+     and calls the recorder with the events it already emits; the `store`
+     package implements it. Core and the adapter never import SQLite.
+   - Best effort: a recorder error never fails a run; the first one per launch
+     is shown as a warning. Deleting the file loses history and nothing else.
+   - Secrets: values are never in a plan, so never recorded. Script source and
+     logs are stored in plain text (the tool is for authorized developers on
+     secure machines), so a script that prints a secret has recorded it. The
+     file is 0600 in a 0700 directory. A per-run log cap (10 MiB) and retention
+     (30d) bound its size; both are configurable, and history can be disabled.
+   - Per-machine: runs launched elsewhere are not in this history.
+   - Default path `$XDG_STATE_HOME/foray/history.db`. SQLite via
+     `modernc.org/sqlite` (pure Go, no CGO).
 
 ## Images (decided: A + B)
 Kubernetes has no API to load an image onto a cluster; nodes pull images
@@ -340,7 +361,20 @@ are then bounded by their lease and can be reattached with `foray watch`.
 
 ## As built (differences from the plan above, and contracts)
 - **Packages:** `duration`, `header`, `config`, `plan`, `core`, `kube` (contract),
-  `kube/k8s` (client-go), `kube/kubetest` (fake), `images`, `cmd/foray`.
+  `kube/k8s` (client-go), `kube/kubetest` (fake), `images`, `store` (history),
+  `cmd/foray`.
+- **History contract.** `core.Recorder` (write: `RecordLaunch`, `RecordEvent`),
+  `core.History` (read: `Runs`, `Run`, `Logs`, `Script`), `core.Store` = both,
+  attached with `core.WithStore`. Recording happens in the runner's `emit`, with
+  a context that outlives cancellation so a cancelled run's outcome is kept. The
+  script source is taken from the plan's ConfigMap, so it is exactly what ran.
+  The store buffers log lines (128 lines or 1s) and writes them in a transaction;
+  a hard kill can lose the last second of a log. A run whose client died has no
+  recorded phase and is shown as `unknown`. Scripts are stored once per sha256.
+- **CLI.** `foray history` (filters: `--on`, `--script`, `--launch`, `--phase`,
+  `-n`) and `foray show <run> [--logs|--script]` read only the history. `foray
+  logs` prefers the cluster and falls back to the history when the run is gone.
+  Commands that neither record nor read history do not open the database.
 - **Small interfaces, composed.** `kube.Cluster` = `Launcher` + `Observer` +
   `Inventory` + `Prober`. `core` declares the image interfaces it consumes
   (`ImageSyncer`, `ImageChecker`) and `images` satisfies them without importing
@@ -384,5 +418,7 @@ are then bounded by their lease and can be reattached with `foray watch`.
 - Confirm termination-message path writable under pod defaults on a real
   cluster; param env naming (`FORAY_PARAM_<NAME>`).
 - Optional hard enforcement of the lifetime cap with a ValidatingAdmissionPolicy.
+- History: no `foray history prune`/`rm` yet (retention prunes at open); runs
+  watched with `foray watch` (not launched here) are not recorded.
 - Result return beyond the termination message (files, notebook output).
 - Replace polling with watches if API load or latency ever matters.

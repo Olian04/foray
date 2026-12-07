@@ -16,6 +16,8 @@ foray run    check_pods.py --on dev,prod --param namespace=kube-system
 foray run    check_pods.py --on prod --dry-run --server   # let the cluster validate it
 foray ls --mine                             # what is running, from any machine
 foray logs   <run-id> --on dev -f
+foray history                               # past runs from this machine, kept after the cluster forgets them
+foray show   <run-id> [--logs | --script]   # outcome, log and script snapshot of a past run
 foray gc                                    # remove runs that were never started
 foray doctor                                # per-target access, caps and images
 foray images sync --on prod                 # mirror runtime images for a target
@@ -43,7 +45,13 @@ How it works, in short:
   Secret, RBAC). Kubernetes enforces the lease with `activeDeadlineSeconds`
   and `ttlSecondsAfterFinished`; ownerReferences cascade the cleanup.
 - Names are generated, so runs never collide.
-- The client is stateless: runs are found by `foray.olian.me/*` labels.
+- Live state comes from the cluster: runs are found by `foray.olian.me/*`
+  labels, from any machine.
+- A local SQLite history (`$XDG_STATE_HOME/foray/history.db`) keeps each run's
+  outcome, script and full log after the Job has expired. It only remembers:
+  nothing depends on it, and it holds scripts and logs in plain text, so a
+  script that prints a secret has recorded it. See `history:` in the config to
+  disable it, cap logs or change retention (default 30d).
 - Protected targets need confirmation, enforced in the core library, not the
   front-end.
 
@@ -57,6 +65,7 @@ How it works, in short:
 | `core` | `Plan`, `Launch`, run management, setup checks; one event stream; no terminal I/O |
 | `kube` | the narrow cluster contract (small role interfaces); `kube/kubetest` is an in-memory fake |
 | `kube/k8s` | the client-go implementation of that contract |
+| `store` | the SQLite run history (`core.Store`) |
 | `images` | image copy and existence checks (go-containerregistry) |
 | `cmd/foray` | the CLI front-end; a TUI and GUI can follow, consuming core's events |
 

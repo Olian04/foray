@@ -30,6 +30,10 @@ Manage runs:
   foray rm    <run-id> --on <target>        stop and delete a run
   foray gc    [--on <targets>] [--grace <duration>] [--dry-run]
 
+Local history (runs this machine launched, kept after the cluster forgets them):
+  foray history [--on <target>] [--script <name>] [--launch <id>] [--phase <p>] [-n <count>]
+  foray show    <run-id> [--logs | --script]
+
 Prepare and check targets:
   foray init   <target> [--create-namespace]
   foray doctor [--on <targets>]
@@ -61,12 +65,17 @@ type app struct {
 	newSyncer func(platform string) (core.ImageSyncer, error)
 	// checker verifies images for doctor.
 	checker core.ImageChecker
+	// openStore opens the local history; nil disables it.
+	openStore func(*config.Config) (core.Store, io.Closer, error)
+	// closers are released when the command ends.
+	closers []io.Closer
 }
 
 func main() {
 	a := &app{
 		stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr, now: time.Now,
 		newProvider: func(cfg *config.Config) kube.Provider { return k8s.NewProvider(cfg.Kubeconfig) },
+		openStore:   openHistory,
 		newSyncer: func(platform string) (core.ImageSyncer, error) {
 			var opts []images.Option
 			if platform != "" {
@@ -89,6 +98,7 @@ func (a *app) run(args []string) int {
 		fmt.Fprint(a.stderr, usage)
 		return 2
 	}
+	defer a.close()
 	rest := args[1:]
 	switch args[0] {
 	case "plan":
@@ -105,6 +115,10 @@ func (a *app) run(args []string) int {
 		return a.cmdRm(rest)
 	case "gc":
 		return a.cmdGC(rest)
+	case "history":
+		return a.cmdHistory(rest)
+	case "show":
+		return a.cmdShow(rest)
 	case "init":
 		return a.cmdInit(rest)
 	case "doctor":
@@ -121,6 +135,17 @@ func (a *app) run(args []string) int {
 		fmt.Fprintf(a.stderr, "foray: unknown command %q\n\n%s", args[0], usage)
 		return 2
 	}
+}
+
+// close releases what commands opened, reporting but not failing on errors:
+// the command's outcome is already decided.
+func (a *app) close() {
+	for _, c := range a.closers {
+		if err := c.Close(); err != nil {
+			fmt.Fprintf(a.stderr, "foray: warning: closing local history: %v\n", err)
+		}
+	}
+	a.closers = nil
 }
 
 func (a *app) errf(format string, args ...any) int {

@@ -31,11 +31,13 @@ type Launch struct {
 	events chan Event
 	done   chan struct{}
 
-	mu        sync.Mutex
-	cancelled bool
-	handles   []handle
-	results   []RunResult
-	summary   LaunchSummary
+	mu          sync.Mutex
+	recordErr   bool // a recorder error has been reported
+	pendingWarn string
+	cancelled   bool
+	handles     []handle
+	results     []RunResult
+	summary     LaunchSummary
 }
 
 type handle struct {
@@ -71,6 +73,16 @@ func (c *Client) Launch(ctx context.Context, p *plan.Plan, o LaunchOptions) (*La
 		events:  make(chan Event, 64),
 		done:    make(chan struct{}),
 		results: make([]RunResult, len(p.Runs)),
+	}
+	if c.store != nil {
+		// History must never block or fail a launch; see Recorder.
+		src, err := scriptSource(p)
+		if err == nil {
+			err = c.store.RecordLaunch(context.WithoutCancel(ctx), p, src)
+		}
+		if err != nil {
+			l.recordFailed(err)
+		}
 	}
 	go l.run(o.MaxParallel)
 	return l, nil
@@ -166,7 +178,45 @@ func (r *runner) emit(ev Event) {
 	ev.RunID = r.rp.RunID
 	ev.Target = r.rp.Target
 	ev.Seq = r.seq
+	r.l.record(ev)
 	r.l.send(ev)
+	if msg := r.l.takeWarning(); msg != "" {
+		r.seq++
+		w := Event{Time: time.Now(), LaunchID: ev.LaunchID, RunID: ev.RunID, Target: ev.Target, Seq: r.seq, Kind: RunWarning, Message: msg}
+		r.l.record(w)
+		r.l.send(w)
+	}
+}
+
+// record hands ev to the store. It outlives a cancelled launch context so a
+// cancelled run's outcome is still kept.
+func (l *Launch) record(ev Event) {
+	if l.c.store == nil {
+		return
+	}
+	if err := l.c.store.RecordEvent(context.WithoutCancel(l.ctx), ev); err != nil {
+		l.recordFailed(err)
+	}
+}
+
+// recordFailed arranges for the first recorder error of the launch to be
+// reported once, as a warning on the next event.
+func (l *Launch) recordFailed(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.recordErr {
+		return
+	}
+	l.recordErr = true
+	l.pendingWarn = fmt.Sprintf("local history is not being recorded (%v); the run itself is unaffected", err)
+}
+
+func (l *Launch) takeWarning() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	w := l.pendingWarn
+	l.pendingWarn = ""
+	return w
 }
 
 func (l *Launch) runOne(idx int, rp plan.RunPlan) {

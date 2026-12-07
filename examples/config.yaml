@@ -38,3 +38,10 @@ targets:
 
 groups:
   prod: [prod-east, prod-west]
+
+# Local run history (all optional; shown with their defaults).
+history:
+  enabled: true
+  # path: ~/.local/state/foray/history.db
+  retention: 30d        # 0s keeps runs forever
+  max_log_bytes: 10485760

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -99,13 +100,20 @@ func (a *app) cmdLogs(args []string) int {
 		}
 		opts.Since = d
 	}
-	c, code := a.load(*cfgPath)
+	c, code := a.loadWithHistory(*cfgPath)
 	if code >= 0 {
 		return code
 	}
 	ctx, stop := signal.NotifyContext(background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	rc, err := c.Logs(ctx, core.RunRef{Target: *on, RunID: pos[0]}, opts)
+	if errors.Is(err, core.ErrRunNotFound) {
+		// The Job has expired. If this machine launched it, its log was kept.
+		if stored, serr := c.StoredLogs(ctx, pos[0]); serr == nil {
+			fmt.Fprintln(a.stderr, "foray: the run is no longer on the cluster; showing the log kept in local history")
+			rc, err = stored, nil
+		}
+	}
 	if err != nil {
 		return a.failf("%v", err)
 	}

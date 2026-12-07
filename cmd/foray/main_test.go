@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,10 +42,14 @@ type harness struct {
 	stdout, stderr *bytes.Buffer
 }
 
-func newHarness(t *testing.T) *harness {
+func newHarness(t *testing.T) *harness { return newHarnessCfg(t, cfg) }
+
+// newHarnessCfg is newHarness with a custom config. The history lives in the
+// test's directory.
+func newHarnessCfg(t *testing.T, yaml string) *harness {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(cfg), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(yaml), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	h := &harness{t: t, dir: dir, prov: &kubetest.Provider{}, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
@@ -53,6 +58,12 @@ func newHarness(t *testing.T) *harness {
 		now:         func() time.Time { return t0 },
 		newProvider: func(*config.Config) kube.Provider { return h.prov },
 		newSyncer:   func(string) (core.ImageSyncer, error) { return nil, errors.New("no syncer in this test") },
+		openStore: func(c *config.Config) (core.Store, io.Closer, error) {
+			if c.History.Path == "" {
+				c.History.Path = filepath.Join(dir, "state", "history.db")
+			}
+			return openHistory(c)
+		},
 	}
 	return h
 }

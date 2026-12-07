@@ -37,6 +37,67 @@ type Config struct {
 	Targets     map[string]Target  `json:"targets"`
 	// Groups are shorthand for several targets: --on prod.
 	Groups map[string][]string `json:"groups,omitempty"`
+	// History configures the local record of past runs.
+	History History `json:"history,omitempty"`
+}
+
+// History configures the local run history: what foray keeps on this machine
+// about runs it launched, after their Jobs have expired from the cluster.
+type History struct {
+	// Enabled defaults to true.
+	Enabled *bool `json:"enabled,omitempty"`
+	// Path of the database; default $XDG_STATE_HOME/foray/history.db.
+	Path string `json:"path,omitempty"`
+	// Retention is how long runs are kept; default 30d, 0 keeps them forever.
+	Retention *duration.Duration `json:"retention,omitempty"`
+	// MaxLogBytes caps the stored log of one run; default 10 MiB.
+	MaxLogBytes int64 `json:"max_log_bytes,omitempty"`
+}
+
+// Defaults for History.
+const (
+	DefaultRetention   = 30 * duration.Day
+	DefaultMaxLogBytes = 10 << 20
+)
+
+// On reports whether history is enabled.
+func (h History) On() bool { return h.Enabled == nil || *h.Enabled }
+
+// KeepFor returns the retention period; zero means forever.
+func (h History) KeepFor() time.Duration {
+	if h.Retention == nil {
+		return DefaultRetention
+	}
+	return h.Retention.Std()
+}
+
+// LogCap returns the per-run log byte cap.
+func (h History) LogCap() int64 {
+	if h.MaxLogBytes <= 0 {
+		return DefaultMaxLogBytes
+	}
+	return h.MaxLogBytes
+}
+
+// DBPath returns the database path, defaulting under the XDG state directory.
+func (h History) DBPath() (string, error) {
+	if h.Path != "" {
+		return h.Path, nil
+	}
+	return DefaultHistoryPath()
+}
+
+// DefaultHistoryPath returns $XDG_STATE_HOME/foray/history.db, falling back to
+// ~/.local/state/foray/history.db.
+func DefaultHistoryPath() (string, error) {
+	if x := os.Getenv("XDG_STATE_HOME"); x != "" {
+		return filepath.Join(x, "foray", "history.db"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".local", "state", "foray", "history.db"), nil
 }
 
 // Runtime describes how to execute a script. Images are runner configuration,
@@ -115,6 +176,9 @@ func (c *Config) Validate() error {
 	}
 	if c.MaxLifetime.Std() > Ceiling {
 		add("max_lifetime %s exceeds the built-in ceiling of 7d", c.MaxLifetime)
+	}
+	if c.History.MaxLogBytes < 0 {
+		add("history.max_log_bytes must not be negative")
 	}
 	for name, r := range c.Runtimes {
 		if r.Image == "" {
