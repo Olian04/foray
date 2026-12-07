@@ -367,7 +367,7 @@ are then bounded by their lease and can be reattached with `foray watch`.
 - **`foray images sync`** copies the whole multi-platform index by default
   (correct, but can be hundreds of MB); `--platform os/arch` copies one image.
   It transfers nothing when the destination already matches.
-- **Go version:** `go-containerregistry` requires Go 1.25, so the module does.
+- **Go version:** the module targets Go 1.27 (`go 1.27.0`; dependencies require at least 1.25). Linting needs a golangci-lint built with Go ≥ 1.27 (CI pins v2.15).
 
 ## Verification status
 - Unit and component tests run under the race detector; core and the adapter run

@@ -1,6 +1,6 @@
 module github.com/Olian04/foray
 
-go 1.25.0
+go 1.27.0
 
 require (
 	github.com/google/go-containerregistry v0.22.1
